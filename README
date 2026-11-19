@@ -4,12 +4,31 @@ Environment: CLion
 How to compile the project:
     Type ’make’
 Example of how to run the project:
-    ./oss -n 3 -s 2 -t 4.3 -i 0.6 -f log.txt
+    ./oss -n 10 -s 4 -t 0.5 -i 0.2 -f log.txt
+    ./oss -n 10 -s 4 -t 0.5 -i 0.2 -f log.txt -v
 
 
 Project Challenges:
+    The only challenge that I faced over multiple days was unblocking a process. In project 5 the loop to iterate over
+    the process table was 'for (auto& i: processTable)'. I deleted the whole section of code and many others to prepare
+    to write new code for project 6. When I finally got around to rewriting this section of code the loop to iterate
+    over the process table was written as 'for (auto i: processTable)'. One singular character was missing and that
+    gave me a lot of problems. Basically instead of working directly with the process table the loop makes a copy of the
+    data and works with that. Once the loop has finished the process table thus remains unchanged because I was only
+    working with a copy of the process table. I spent a few hours of adding debugging statements and following the flow
+    of the program to determine how the process becomes blocked again after I just unblocked it. Finally I just asked
+    chat what it thought of the problem I was having
 
 
 Generative AI used: ChatGPT
 
 Prompts and Summary:
+    *Posted with a picture of the output*
+    "I unblock the process. Update the table. Print the table. And yet it still shows it as blocked. What the hell"
+
+    Chat recommended I give it my unblocking function which I did. And that is when it came back, very quickly I might
+    add, with that missing ampersand. In project 5 I tried passing a data structure by value since I wanted to only
+    work with a copy of the data to do my deadlock detection, but instead c++ decided to pass the argument by reference
+    either way. This leads me to believe that in other cases it will also by passed by reference automatically. ERRRRR
+    nope. c++ strikes again. My logic was completely fine. I was updating the PCB, printing the results, and watching
+    the queue change. So everything looked correct except that one little &.

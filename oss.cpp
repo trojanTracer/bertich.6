@@ -173,22 +173,27 @@ int main(int argc, char* argv[]) {
      */
     if (proc < 1 || proc > 20) {
         //Must be ran with a minimum of 1 process. Must not be ran with more than 20 processes.
+        printf("WARNING! The number of processes must be between 1 and 20\n");
         proc = 1;
     }
     if (simul < 1 || simul > 18) {
         //Must be ran with at least 1 process simultaneously. Must not be ran with more than 18 simultaneously.
+        printf("WARNING! The number of simultaneous processes must be between 1 and 18\n");
         simul = 1;
     }
     if (lifeTime <= 0 || lifeTime > 20) {
         //Each user must for a positive amount of time. No user can run for more than 20 seconds.
+        printf("WARNING! The lifetime of a single user must be greater than 0s and no more than 20s\n");
         lifeTime = 0.5;
     }
     if (iter <= 0 || iter >= 1) {
         //Interval has to be positive. Must be less than 1 second
+        printf("WARNING! The launch interval of a user process must be greater than 0s and no more than 1s\n");
         iter = 0.2;
     }
     if (filename.empty()) {
         //No filename was provided
+        printf("WARNING! No log file name was specified... Using default filename 'output.txt'\n");
         filename = "output.txt";
     }
 
@@ -316,7 +321,7 @@ int main(int argc, char* argv[]) {
             sndbuf.mtype = id;
             sndbuf.intData = 0;
             sndbuf.readWrite = 0;
-            snprintf(buffer, sizeof(buffer), "\n\nOSS: Dispatching process %d at time %d:%d\n", id, *sec, *nano);
+            snprintf(buffer, sizeof(buffer), "\nOSS: Dispatching process %d at time %d:%d\n", id, *sec, *nano);
             printToFile(buffer);
             if (msgsnd(msqid, &sndbuf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
                 printf("OSS failed to send message to user %d!\n", id);
@@ -818,6 +823,9 @@ void printPageTables() {
         }
     }
 
+    if (multiBuffer[0] == '\0')
+        len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,"No active page tables\n");
+
     printToFile(multiBuffer);
 }
 
@@ -881,7 +889,8 @@ void pageMiss(int id, int s, int n, int p, int rw) {
             normalizeTime(blockS, blockN);
 
             len += snprintf(buffer + len, sizeof(buffer) - len,
-            "OSS: There doesn't exist a free frame... Dirty bit of frame %d set... Blocking process %d for 28ms until %d:%d to save and load pages\n",
+            "OSS: There doesn't exist a free frame... Dirty bit of frame %d set... \n"
+            "Blocking process %d for 28ms until %d:%d to save and load pages\n",
             frameIndex, id, blockS, blockN);
 
             len += snprintf(buffer + len, sizeof(buffer) - len,
@@ -934,8 +943,6 @@ void pageHit(int id, int s, int n, int f, int a, int rw) {
     //Put user process back into ready queue
     readyQ.push_back(id);
 
-    if (verbose)
-        printMemoryLayout();
     pageHits++;
 }
 

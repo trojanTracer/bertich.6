@@ -35,7 +35,7 @@ void normalizeTime(int&, int&);
 void printToFile(char []);
 int findProcessIndex(int);
 void pageMiss(int, int, int, int);
-void pageHit(int, int, int);
+void pageHit(int, int, int, int, int);
 void pageReplacement();
 void printMemoryLayout();
 void printPageTables();
@@ -241,8 +241,8 @@ int main(int argc, char* argv[]) {
     normalizeTime(nextLaunchS, nextLaunchN);
 
     //Launch the first user and fill and print PCB
-    incrementClock(*sec, *nano);
     launchUser(lifeTime, *sec, *nano, nextLaunchS, nextLaunchN);
+    incrementClock(*sec, *nano);
     runningProcesses++;
     total++;
 
@@ -255,8 +255,8 @@ int main(int argc, char* argv[]) {
             nextLaunchN += ITERATION;
             normalizeTime(nextLaunchS, nextLaunchN);
 
-            incrementClock(*sec, *nano);
             launchUser(lifeTime, *sec, *nano, nextLaunchS, nextLaunchN);
+            incrementClock(*sec, *nano);
             runningProcesses++;
             total++;
 
@@ -279,13 +279,12 @@ int main(int argc, char* argv[]) {
         //Determine if a new user should be launched abiding by the rules
         if (runningProcesses < simul && total < proc) {
             if (*sec > nextLaunchS || *sec == nextLaunchS && *nano >= nextLaunchN) {
-                incrementClock(*sec, *nano);
-
                 //Update next launch window
                 nextLaunchN += ITERATION;
                 normalizeTime(nextLaunchS, nextLaunchN);
 
                 launchUser(lifeTime, *sec, *nano, nextLaunchS, nextLaunchN);
+                incrementClock(*sec, *nano);
                 runningProcesses++;
                 total++;
 
@@ -299,6 +298,7 @@ int main(int argc, char* argv[]) {
 
         //Check if there is a process ready to run
         if (!readyQ.empty()) {
+            //Take from front of queue
             id = readyQ.front();
             readyQ.pop_front();
         }
@@ -310,7 +310,7 @@ int main(int argc, char* argv[]) {
             sndbuf.mtype = id;
             sndbuf.intData = 0;
             sndbuf.readWrite = 0;
-            snprintf(buffer, sizeof(buffer), "\nOSS: Dispatching process %d at time %d:%d\n", id, *sec, *nano);
+            snprintf(buffer, sizeof(buffer), "\n\nOSS: Dispatching process %d at time %d:%d\n", id, *sec, *nano);
             printToFile(buffer);
             if (msgsnd(msqid, &sndbuf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
                 printf("OSS failed to send message to user %d!\n", id);
@@ -326,26 +326,34 @@ int main(int argc, char* argv[]) {
 
 
             //Dissect the message from the user process
-            if (sndbuf.intData == -1) {     //User process is going to terminate
+            if (rcvbuf.intData == -1) {     //User process is going to terminate
                 snprintf(buffer, sizeof(buffer), "\nOSS: User %d is planning to terminate\n", id);
                 printToFile(buffer);
                 deleteEntry(id);
             } else {    //User process is performing a memory operation
-                if (sndbuf.readWrite == 0)
+                if (rcvbuf.readWrite == 0) {
                     snprintf(buffer, sizeof(buffer), "OSS: User %d requesting read of address %d at time %d:%d\n",
-                        id, sndbuf.intData, *sec, *nano);
-                else
+                        id, rcvbuf.intData, *sec, *nano);
+                    printToFile(buffer);
+                }
+                else {
                     snprintf(buffer, sizeof(buffer), "OSS: User %d requesting write of address %d at time %d:%d\n",
-                        id, sndbuf.intData, *sec, *nano);
+                        id, rcvbuf.intData, *sec, *nano);
+                    printToFile(buffer);
+                }
 
 
                 //Determine if page is mapped or not
-                pageNumber = sndbuf.intData / 1000;
+                pageNumber = rcvbuf.intData / 1000;
                 index = findProcessIndex(id);
                 if (processTable[index].pageTable[pageNumber] == -1)    //Page is not currently mapped
                     pageMiss(id, *sec, *nano, pageNumber);
                 else   //Page is currently mapped
-                    pageHit(processTable[index].pageTable[pageNumber], *sec, *nano);
+                    pageHit(id, *sec, *nano, processTable[index].pageTable[pageNumber], rcvbuf.intData);
+
+
+                //Put user process back into ready queue
+                readyQ.push_back(id);
             }
 
 
@@ -363,6 +371,7 @@ int main(int argc, char* argv[]) {
         if (*sec > printProcessTableS || *sec == printProcessTableS && *nano >= printProcessTableN) {
             printTable(*sec, *nano);
             printQueues();
+            printMemoryLayout();
 
             //Update next time interval
             printProcessTableN += 500e6;
@@ -393,15 +402,14 @@ int main(int argc, char* argv[]) {
      */
     snprintf(buffer, sizeof(buffer), "\nOSS Terminating... \tPID: %d\tPPID: %d\n", getpid(), getppid());
     printToFile(buffer);
-    printf("\nOSS Terminating... \tPID: %d\tPPID: %d\n", getpid(), getppid());
+    printf("%s\n", buffer);
+
     printf("%d user(s) were launched and terminated\n", total);
-
-
     snprintf(buffer, sizeof(buffer),
              "\n---------- Final Statistics ----------\n");
 
-    printf("%s", buffer);
     printToFile(buffer);
+    printf("%s", buffer);
 
     /*
      *  End of program
@@ -536,6 +544,7 @@ double incrementClock(int& seconds, int& nanoseconds) {
  *  Function to delete an entry in the process table
  */
 void deleteEntry(int id) {
+    //Wait for user process to terminate
     waitpid(id, nullptr, 0);
 
     int index = findProcessIndex(id);
@@ -734,23 +743,25 @@ int findProcessIndex(int id) {
 /*
  * Function to print memory layout of system
  */
-void printMemoryLayout(int s, int n) {
+void printMemoryLayout() {
     int len;                //Used along with the buffer
-    char multiBuffer[4600]; //The buffer used to write into
+    char multiBuffer[10000]; //The buffer used to write into
     int j = 0;
 
     len = snprintf(multiBuffer, sizeof(multiBuffer),
-        "\n----------Current memory layout at time %d:%d----------\n", s, n);
+        "\n----------Current memory layout----------\n");
 
     len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,
-        "%-9s    %-8s    %-8s    %-7s    %-4s    %-4s    %-9s",
-        "", "Occupied", "DirtBit", "Process", "Page", "LRUs", "LRUn");
+        "%-8s    %-8s    %-6s    %-7s    %-4s    %-4s    %-9s\n",
+        "", "Occupied", "Dirty?", "Process", "Page", "LRUs", "LRUn");
 
     for (auto i : frameTable) {
         len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,
-            "%-5s %-2d    %-8d    %-8d    %-7d    %-4d    %-4d    %-9d",
-            "Frame", j++, i.occupied, i.dirtyBit, i.pid, i.page, i.LRUs, i.LRUn);
+            "%-5s %-2d    %-8s    %-6s    %-7d    %-4d    %-4d    %-9d\n",
+            "Frame", j++, i.occupied == 1 ? "Yes" : "No", i.dirtyBit == 1 ? "Yes" : "No", i.pid, i.page, i.LRUs, i.LRUn);
     }
+
+    len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,"\n");
 
     printToFile(multiBuffer);
     printPageTables();
@@ -771,7 +782,7 @@ void printPageTables() {
             for (int k : i.pageTable)
                 len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len, "%d, ", k);
 
-            len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,"]");
+            len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,"]\n");
         }
     }
 
@@ -784,10 +795,11 @@ void printPageTables() {
  */
 void pageMiss(int id, int s, int n, int p) {
     int frameIndex = 0;
+    int processIndex = findProcessIndex(id);
 
     //Determine if there exists a free frame
     bool free = false;
-    for (int i = 0; i < 64; i++) {
+    for (int i = 63; i >= 0; i--) {
         if (!frameTable[i].occupied) {
             frameIndex = i;
             free = true;
@@ -800,21 +812,35 @@ void pageMiss(int id, int s, int n, int p) {
         frameTable[frameIndex].pid = id;
         frameTable[frameIndex].dirtyBit = false;
         frameTable[frameIndex].LRUs = s;
-        frameTable[frameIndex].LRUs = n;
+        frameTable[frameIndex].LRUn = n;
         frameTable[frameIndex].page = p;
+
+        processTable[processIndex].pageTable[p] = frameIndex;
+
+        snprintf(buffer, sizeof(buffer),"OSS: User %d page %d being loaded into frame %d\n",
+            id, p, frameIndex);
+        printToFile(buffer);
+
     } else {
         //There doesn't exist a free frame
+        snprintf(buffer, sizeof(buffer),"OSS: No free frames in memory\n");
         pageReplacement();
     }
+
+    printMemoryLayout();
 }
 
 
 /*
  *  Function for page hit routine
  */
-void pageHit(int f, int s, int n) {
+void pageHit(int id, int s, int n, int f, int a) {
+    snprintf(buffer, sizeof(buffer),"OSS: Address %d resides in frame %d, giving data to user %d at time %d:%d\n",
+        a, f, id, s, n);
+    printToFile(buffer);
+
     frameTable[f].LRUs = s;
-    frameTable[f].LRUs = n;
+    frameTable[f].LRUn = n;
 }
 
 

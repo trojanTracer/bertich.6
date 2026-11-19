@@ -30,10 +30,13 @@ void printTable(int, int);
 void handler(int);
 void printQueues();
 void blockProcess(int, int, int, int);
-int unblockProcess();
+void unblockProcess(int, int);
 void normalizeTime(int&, int&);
 void printToFile(char []);
 int findProcessIndex(int);
+void pageMiss(int, int, int, int);
+void pageHit(int, int, int);
+void pageReplacement();
 
 
 /*
@@ -47,7 +50,20 @@ struct PCB {
     int eventWaitSec;       //Simulated seconds until the process becomes unblocked
     int eventWaitNano;      //Simulated nanoseconds until the process becomes unblocked
     int blocked;            //Boolean whether the process is blocked or not
-    int pageTable[20];      //Holds the page table of a process
+    int pageTable[32];      //Holds the page table of a process
+};
+
+
+/*
+ * Define the frame table for the system
+ */
+struct FrameTable {
+    int occupied;           //Boolean whether the frame in memory is taken or not
+    pid_t pid;              //Process id number who holds the frame
+    int page;               //Page of process that is in this frame
+    bool dirtyBit;          //Bit flag to determine if frame had been modified since being loaded in RAM
+    int LRUs;               //Timestamp of sec when page was last referenced
+    int LRUn;               //Timestamp of nano when page was last referenced
 };
 
 
@@ -69,20 +85,21 @@ typedef struct msgbuffer {
 const int CLOCKINCREMENT = 10e6; //10,000,000 nanoseconds
 const int MAXLINES = 10000;
 
-bool verbose = false;   //Whether verbose was set as a command line option or not
-msgbuffer sndbuf;       //Send buffer for OSS
-msgbuffer rcvbuf;       //Receive buffer for OSS
-PCB processTable[20];   //Creates an array of process tables
-int shm_id = -1;        //Shared memory id
-int* CLOCK = nullptr;   //System clock pointer
-string filename;        //The log file name variable
-int msqid;              //ID of the message
-FILE* outputFile;       //Pointer to the log file
-deque<int> readyQ;      //Ready queue that holds the PID of ready to run processes
-int blocked[20];        //Array of blocked queue processes. Holds the PID
-int logLines = 0;       //Hold the number of log lines
+bool verbose = false;       //Whether verbose was set as a command line option or not
+msgbuffer sndbuf;           //Send buffer for OSS
+msgbuffer rcvbuf;           //Receive buffer for OSS
+PCB processTable[20];       //Creates an array of process table entries
+FrameTable frameTable[64];  //Creates an array of frame table entries
+int shm_id = -1;            //Shared memory id
+int* CLOCK = nullptr;       //System clock pointer
+string filename;            //The log file name variable
+int msqid;                  //ID of the message
+FILE* outputFile;           //Pointer to the log file
+deque<int> readyQ;          //Ready queue that holds the PID of ready to run processes
+int blocked[20];            //Array of blocked queue processes. Holds the PID
+int logLines = 0;           //Hold the number of log lines
+int runningProcesses = 0;   //Current number of processes running
 char buffer[1024];
-int runningProcesses = 0; //Current number of processes running
 
 //Statistical counters
 
@@ -99,7 +116,7 @@ int main(int argc, char* argv[]) {
      */
     signal(SIGALRM, handler);
     signal(SIGINT, handler);
-    alarm(5);
+    alarm(1);
 
 
     /*
@@ -250,9 +267,9 @@ int main(int argc, char* argv[]) {
      */
     int printProcessTableS = *sec;          //Hold seconds of when to print process table
     int printProcessTableN = *nano + 500e6; //Hold nanoseconds of when to print process table
-    int deadlockDetection = 1;              //Hold the next time to run deadlock detection
     int id = 0;                             //Hold the process id of next user to send message to
     int index = 0;                          //Hold the process table index of a PID
+    int pageNumber = 0;                     //Hold the page number to be accessed
     normalizeTime(printProcessTableS, printProcessTableN);
 
 
@@ -275,11 +292,7 @@ int main(int argc, char* argv[]) {
 
 
         //Determine if any blocked process should be changed to ready
-        unblockProcess();
-
-
-        //Increment the clock
-        incrementClock(*sec, *nano);
+        unblockProcess(*sec, *nano);
 
 
         //Check if there is a process ready to run
@@ -294,6 +307,7 @@ int main(int argc, char* argv[]) {
             //Send a message to the user process
             sndbuf.mtype = id;
             sndbuf.intData = 0;
+            sndbuf.readWrite = 0;
             snprintf(buffer, sizeof(buffer), "\nOSS: Dispatching process %d at time %d:%d\n", id, *sec, *nano);
             printToFile(buffer);
             if (msgsnd(msqid, &sndbuf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
@@ -309,7 +323,28 @@ int main(int argc, char* argv[]) {
             }
 
 
+            //Dissect the message from the user process
+            if (sndbuf.intData == -1) {     //User process is going to terminate
+                snprintf(buffer, sizeof(buffer), "\nOSS: User %d is planning to terminate\n", id);
+                printToFile(buffer);
+                deleteEntry(id);
+            } else {    //User process is performing a memory operation
+                if (sndbuf.readWrite == 0)
+                    snprintf(buffer, sizeof(buffer), "OSS: User %d requesting read of address %d at time %d:%d\n",
+                        id, sndbuf.intData, *sec, *nano);
+                else
+                    snprintf(buffer, sizeof(buffer), "OSS: User %d requesting write of address %d at time %d:%d\n",
+                        id, sndbuf.intData, *sec, *nano);
 
+
+                //Determine if page is mapped or not
+                pageNumber = sndbuf.intData / 1000;
+                index = findProcessIndex(id);
+                if (processTable[index].pageTable[pageNumber] == -1)    //Page is not currently mapped
+                    pageMiss(id, *sec, *nano, pageNumber);
+                else   //Page is currently mapped
+                    pageHit(processTable[index].pageTable[pageNumber], *sec, *nano);
+            }
 
 
             //Reset id and index for next pass
@@ -433,6 +468,9 @@ void fillTable(pid_t ID, int startS, int startN) {
     processTable[index].eventWaitNano = 0;
 
     processTable[index].blocked = false;
+
+    for (int & i : processTable[index].pageTable)
+        i = -1;
 }
 
 
@@ -496,6 +534,8 @@ double incrementClock(int& seconds, int& nanoseconds) {
  *  Function to delete an entry in the process table
  */
 void deleteEntry(int id) {
+    waitpid(id, nullptr, 0);
+
     int index = findProcessIndex(id);
 
     //Clear/free the PCB slot
@@ -625,10 +665,25 @@ void blockProcess(int id, int s, int n, int r) {
  *  Function to go through process table and and unblock processes that need to be unblocked
  *  1 ==> unblock | 0 ==> remain blocked
  */
-int unblockProcess() {
-    int flag = 0;
+void unblockProcess(int s, int n) {
 
-    return flag;
+    //A process will only become unblocked when the clock has surpassed its event time
+    for (auto i: processTable) {
+        if (i.occupied && i.blocked == true) {
+            if (s > i.eventWaitSec || s == i.eventWaitSec && n >= i.eventWaitNano) {
+                i.blocked = false;
+                i.eventWaitSec = 0;
+                i.eventWaitNano = 0;
+
+                //Remove process from blocked "queue"
+                blocked[findProcessIndex(i.pid)] = 0;
+
+                //Place back into ready queue
+                readyQ.push_back(i.pid);
+            }
+
+        }
+    }
 }
 
 
@@ -671,4 +726,67 @@ int findProcessIndex(int id) {
     printf("Error: PID %d not found in process table\n", id);
     handler(SIGTERM);
     exit(1);
+}
+
+
+/*
+ * Function to print memory layout of system
+ */
+void printMemoryLayout(int s, int n) {
+
+}
+
+
+/*
+ * Function to print page table of each process
+ */
+void printPageTables() {
+
+}
+
+
+/*
+ * Function for page miss routine
+ */
+void pageMiss(int id, int s, int n, int p) {
+    int frameIndex = 0;
+
+    //Determine if there exists a free frame
+    bool free = false;
+    for (int i = 0; i < 64; i++) {
+        if (!frameTable[i].occupied) {
+            frameIndex = i;
+            free = true;
+        }
+    }
+
+    if (free) {
+        //There exists a free frame
+        frameTable[frameIndex].occupied = true;
+        frameTable[frameIndex].pid = id;
+        frameTable[frameIndex].dirtyBit = false;
+        frameTable[frameIndex].LRUs = s;
+        frameTable[frameIndex].LRUs = n;
+        frameTable[frameIndex].page = p;
+    } else {
+        //There doesn't exist a free frame
+        pageReplacement();
+    }
+}
+
+
+/*
+ *  Function for page hit routine
+ */
+void pageHit(int f, int s, int n) {
+    frameTable[f].LRUs = s;
+    frameTable[f].LRUs = n;
+}
+
+
+/*
+ *  Function to swap a page out of a frame and swap a new page in
+ */
+void pageReplacement() {
+
 }

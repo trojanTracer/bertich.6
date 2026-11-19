@@ -124,7 +124,7 @@ int main(int argc, char* argv[]) {
     //Initialize random engine generators for address generation and read / write operations
     std::random_device rd;
     std::mt19937 gen(rd());
-    std::uniform_int_distribution<> address(0, 32000);
+    std::uniform_int_distribution<> address(0, 31999);
     std::uniform_int_distribution<> read_write(0, 100);
 
     while (true) {

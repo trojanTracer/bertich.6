@@ -29,14 +29,14 @@ void fillTable(pid_t, int, int);
 void printTable(int, int);
 void handler(int);
 void printQueues();
-void blockProcess(int, int, int, int);
+void blockProcess(int, int, int);
 void unblockProcess(int, int);
 void normalizeTime(int&, int&);
 void printToFile(char []);
 int findProcessIndex(int);
-void pageMiss(int, int, int, int);
-void pageHit(int, int, int, int, int);
-void pageReplacement();
+void pageMiss(int, int, int, int, int);
+void pageHit(int, int, int, int, int, int);
+int frameReplacement();
 void printMemoryLayout();
 void printPageTables();
 
@@ -85,7 +85,9 @@ typedef struct msgbuffer {
  */
 //Change the normal clock increment value here!!
 const int CLOCKINCREMENT = 10e6; //10,000,000 nanoseconds
-const int MAXLINES = 10000;
+const int MAXLINES = 10000; //Max allowable lines for log output
+const int PAGEREAD = 14e6;  //Block process for 14ms when a simple page fault occurs
+const int PAGEWRITE = 28e6; //Block process for 28ms when a page fault occurs and a write is required
 
 bool verbose = false;       //Whether verbose was set as a command line option or not
 msgbuffer sndbuf;           //Send buffer for OSS
@@ -344,16 +346,13 @@ int main(int argc, char* argv[]) {
 
 
                 //Determine if page is mapped or not
-                pageNumber = rcvbuf.intData / 1000;
+                pageNumber = static_cast<int>(floor(rcvbuf.intData / 1000));
                 index = findProcessIndex(id);
                 if (processTable[index].pageTable[pageNumber] == -1)    //Page is not currently mapped
-                    pageMiss(id, *sec, *nano, pageNumber);
+                    pageMiss(id, *sec, *nano, pageNumber, rcvbuf.readWrite);
                 else   //Page is currently mapped
-                    pageHit(id, *sec, *nano, processTable[index].pageTable[pageNumber], rcvbuf.intData);
-
-
-                //Put user process back into ready queue
-                readyQ.push_back(id);
+                    pageHit(id, *sec, *nano, processTable[index].pageTable[pageNumber],
+                        rcvbuf.intData, rcvbuf.readWrite);
             }
 
 
@@ -389,10 +388,12 @@ int main(int argc, char* argv[]) {
             tableFlag = true;
     if (tableFlag) {
         printf("Process table is not empty!\n");
+        printTable(*sec, *nano);
         handler(SIGTERM);
     }
     if (!readyQ.empty()) {
         printf("Queues are not empty!\n");
+        printQueues();
         handler(SIGTERM);
     }
 
@@ -430,8 +431,8 @@ int main(int argc, char* argv[]) {
  *  Function to print the entirety of the process table
  */
 void printTable(int s, int ns) {
-    int len; //Used along with the buffer
-    char multiBuffer[4600]; //The buffer used to write into
+    char multiBuffer[10000];//The buffer used to write into
+    int len;                //Used along with the buffer
 
     len = snprintf(multiBuffer, sizeof(multiBuffer),
                    "\nOSS PID: %d\t"
@@ -440,16 +441,17 @@ void printTable(int s, int ns) {
                    getpid(), s, ns / 1000000, ns / 1000 % 1000, ns % 1000);
 
     len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len, "---------- Process Table ----------\n"
-                    "%-2s    %-7s    %-11s    %-12s    %-15s    %-15s    %-15s    %-7s    %-7s\n",
+                    "%-2s    %-7s    %-12s    %-12s    %-15s    %-15s    %-15s\n",
                     "#", "PID", "StartS(est)", "StartN(est)", "EventWaitS(est)",
-                    "EventWaitN(est)", "Resources Held", "Blocked", "Request");
+                    "EventWaitN(est)", "Blocked");
 
     for (int i = 0; i < 20; i++) {
         if (processTable[i].occupied) {
             len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,
-                            "%-2d    %-7d    %-11d    %-12d    %-15d    %-15d    ",
+                            "%-2d    %-7d    %-12d    %-12d    %-15d    %-15d    %-15s\n",
                             i, processTable[i].pid, processTable[i].startSeconds, processTable[i].startNano,
-                            processTable[i].eventWaitSec, processTable[i].eventWaitNano);
+                            processTable[i].eventWaitSec, processTable[i].eventWaitNano,
+                            processTable[i].blocked == false ? "No" : "Yes");
         }
     }
     len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len, "\n");
@@ -659,7 +661,7 @@ void printQueues() {
 /*
  *  Function to update process table for a blocked process
  */
-void blockProcess(int id, int s, int n, int r) {
+void blockProcess(int id, int s, int n) {
     //Find the index of the PID entry in the process table
     int index = findProcessIndex(id);
 
@@ -677,24 +679,31 @@ void blockProcess(int id, int s, int n, int r) {
  *  1 ==> unblock | 0 ==> remain blocked
  */
 void unblockProcess(int s, int n) {
-
     //A process will only become unblocked when the clock has surpassed its event time
     for (auto i: processTable) {
-        if (i.occupied && i.blocked == true) {
+        if (i.occupied && i.blocked) {
             if (s > i.eventWaitSec || s == i.eventWaitSec && n >= i.eventWaitNano) {
+                fprintf(outputFile,"Unblocking entry number %d\n", i.pid);
+
                 i.blocked = false;
                 i.eventWaitSec = 0;
-                i.eventWaitNano = 0;
+                i.eventWaitNano = 7;
+
+                fprintf(outputFile,"Blocked %d\n", i.blocked);
+                fprintf(outputFile,"EventWaitSec %d\n", i.eventWaitSec);
+                fprintf(outputFile,"EventWaitNano %d\n", i.eventWaitNano);
 
                 //Remove process from blocked "queue"
                 blocked[findProcessIndex(i.pid)] = 0;
 
                 //Place back into ready queue
                 readyQ.push_back(i.pid);
-            }
 
+            }
         }
     }
+    printTable(s, n);
+    printQueues();
 }
 
 
@@ -793,9 +802,12 @@ void printPageTables() {
 /*
  * Function for page miss routine
  */
-void pageMiss(int id, int s, int n, int p) {
+void pageMiss(int id, int s, int n, int p, int rw) {
     int frameIndex = 0;
     int processIndex = findProcessIndex(id);
+    int len = 0;
+    int blockS = s;
+    int blockN = n;
 
     //Determine if there exists a free frame
     bool free = false;
@@ -807,7 +819,7 @@ void pageMiss(int id, int s, int n, int p) {
     }
 
     if (free) {
-        //There exists a free frame
+        //There exists a free frame in main memory
         frameTable[frameIndex].occupied = true;
         frameTable[frameIndex].pid = id;
         frameTable[frameIndex].dirtyBit = false;
@@ -817,14 +829,55 @@ void pageMiss(int id, int s, int n, int p) {
 
         processTable[processIndex].pageTable[p] = frameIndex;
 
-        snprintf(buffer, sizeof(buffer),"OSS: User %d page %d being loaded into frame %d\n",
-            id, p, frameIndex);
+        //Determine when process will become unblocked
+        blockN += PAGEREAD;
+        normalizeTime(blockS, blockN);
+
+        len = snprintf(buffer, sizeof(buffer),"OSS: Page %d is not in a frame...Page fault!!\n", p);
+        len += snprintf(buffer + len, sizeof(buffer) - len,
+            "OSS: There exists a free frame... Blocking process %d for 14ms until %d:%d to load page\n",
+            id, blockS, blockN);
+
+
         printToFile(buffer);
+        blockProcess(id, blockS, blockN);
+
+
+        if (rw == 1)
+            frameTable[frameIndex].dirtyBit = true;
 
     } else {
-        //There doesn't exist a free frame
-        snprintf(buffer, sizeof(buffer),"OSS: No free frames in memory\n");
-        pageReplacement();
+        //There doesn't exist a free frame in main memory
+
+        //Determine the frame to swap out
+        frameIndex = frameReplacement();
+
+        //Check if secondary storage write operation is needed
+        if (frameTable[frameIndex].dirtyBit) {
+            blockN += PAGEWRITE;
+            normalizeTime(blockS, blockN);
+
+            len += snprintf(buffer + len, sizeof(buffer) - len,
+            "OSS: There doesn't exist a free frame... Dirty bit of frame %d set... Blocking process %d for 28ms until %d:%d to save and load pages\n",
+            frameIndex, id, blockS, blockN);
+
+            len += snprintf(buffer + len, sizeof(buffer) - len,
+            "OSS: Saving frame %d and swapping in user %d page %d\n",frameIndex, id, p);
+        } else {
+            blockN += PAGEREAD;
+            normalizeTime(blockS, blockN);
+
+            len += snprintf(buffer + len, sizeof(buffer) - len,
+            "OSS: There doesn't exist a free frame... Blocking process %d for 14ms until %d:%d to load page\n",
+            id, blockS, blockN);
+
+            len += snprintf(buffer + len, sizeof(buffer) - len,
+            "OSS: Clearing frame %d and swapping in user %d page %d\n",frameIndex, id, p);
+        }
+
+
+        printToFile(buffer);
+        blockProcess(id, blockS, blockN);
     }
 
     printMemoryLayout();
@@ -834,19 +887,34 @@ void pageMiss(int id, int s, int n, int p) {
 /*
  *  Function for page hit routine
  */
-void pageHit(int id, int s, int n, int f, int a) {
+void pageHit(int id, int s, int n, int f, int a, int rw) {
     snprintf(buffer, sizeof(buffer),"OSS: Address %d resides in frame %d, giving data to user %d at time %d:%d\n",
         a, f, id, s, n);
     printToFile(buffer);
 
     frameTable[f].LRUs = s;
     frameTable[f].LRUn = n;
+
+    if (rw == 1)
+        frameTable[f].dirtyBit = true;
+
+    //Put user process back into ready queue
+    readyQ.push_back(id);
 }
 
 
 /*
- *  Function to swap a page out of a frame and swap a new page in
+ *  Function to determine the least recently used frame in the frame table
  */
-void pageReplacement() {
+int frameReplacement() {
+    int frameIndex = 0;
 
+    //Run through frame table and find least recently used frame
+    for (int i = 63; i >= 0; i--) {
+        if (frameTable[frameIndex].LRUs > frameTable[i].LRUs ||
+            frameTable[frameIndex].LRUs == frameTable[i].LRUs && frameTable[frameIndex].LRUn >= frameTable[i].LRUn)
+            frameIndex = i;
+    }
+
+    return frameIndex;
 }

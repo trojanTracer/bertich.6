@@ -106,7 +106,11 @@ int runningProcesses = 0;   //Current number of processes running
 char buffer[1024];
 
 //Statistical counters
-
+int pageHits = 0;
+int pageMisses = 0;
+int memoryReads = 0;
+int memoryWrites = 0;
+int dirtyBitFlip = 0;
 
 int main(int argc, char* argv[]) {
     //Used to hold and parse the command line arguments
@@ -329,7 +333,7 @@ int main(int argc, char* argv[]) {
 
             //Dissect the message from the user process
             if (rcvbuf.intData == -1) {     //User process is going to terminate
-                snprintf(buffer, sizeof(buffer), "\nOSS: User %d is planning to terminate\n", id);
+                snprintf(buffer, sizeof(buffer), "OSS: User %d is planning to terminate\n", id);
                 printToFile(buffer);
                 deleteEntry(id);
             } else {    //User process is performing a memory operation
@@ -337,11 +341,15 @@ int main(int argc, char* argv[]) {
                     snprintf(buffer, sizeof(buffer), "OSS: User %d requesting read of address %d at time %d:%d\n",
                         id, rcvbuf.intData, *sec, *nano);
                     printToFile(buffer);
+
+                    memoryReads++;
                 }
                 else {
                     snprintf(buffer, sizeof(buffer), "OSS: User %d requesting write of address %d at time %d:%d\n",
                         id, rcvbuf.intData, *sec, *nano);
                     printToFile(buffer);
+
+                    memoryWrites++;
                 }
 
 
@@ -406,8 +414,18 @@ int main(int argc, char* argv[]) {
     printf("%s\n", buffer);
 
     printf("%d user(s) were launched and terminated\n", total);
+
+    double pageFaultPercent = static_cast<double>(pageMisses)/ (pageMisses + pageHits) * 100.0;
     snprintf(buffer, sizeof(buffer),
-             "\n---------- Final Statistics ----------\n");
+             "\n---------- Final Statistics ----------\n"
+             "Page Faults:           %d\n"
+             "Page Hits:             %d\n"
+             "Page Fault Percentage: %.2f%%\n"
+             "Memory Reads:          %d\n"
+             "Memory Writes:         %d\n"
+             "DirtyBit Flipped:      %d\n",
+             pageMisses, pageHits, pageFaultPercent,
+             memoryReads, memoryWrites, dirtyBitFlip);
 
     printToFile(buffer);
     printf("%s", buffer);
@@ -560,6 +578,18 @@ void deleteEntry(int id) {
     processTable[index].eventWaitNano = 0;
     processTable[index].blocked = false;
 
+    //Clear the processes saved frames from main memory
+    for (auto& i : frameTable) {
+        if (i.pid == id) {
+            i.occupied = false;
+            i.pid = 0;
+            i.dirtyBit = false;
+            i.page = 0;
+            i.LRUs = 0;
+            i.LRUn = 0;
+        }
+    }
+
     runningProcesses--;
 }
 
@@ -593,11 +623,11 @@ void launchUser(double lifeTime, int seconds, int nanoseconds, int nextS, int ne
     }
 
     //Each newly launched process gets put into the ready queue
-    len = snprintf(buffer, sizeof(buffer), "OSS: Generating process %d and placing it in ready queue at time %d:%d\n",
+    len = snprintf(buffer, sizeof(buffer), "\nOSS: Generating process %d and placing it in ready queue at time %d:%d\n",
                    userpid, seconds, nanoseconds);
     len += snprintf(buffer + len, sizeof(buffer) - len, "OSS: OSS spent %dns launching a new process\n",
                     CLOCKINCREMENT);
-    len += snprintf(buffer + len, sizeof(buffer) - len, "OSS: Next launch time is %d:%d\n",
+    len += snprintf(buffer + len, sizeof(buffer) - len, "OSS: Next launch time is after %d:%d\n",
                     nextS, nextN);
     printToFile(buffer);
     readyQ.push_back(userpid);
@@ -828,16 +858,16 @@ void pageMiss(int id, int s, int n, int p, int rw) {
 
         len = snprintf(buffer, sizeof(buffer),"OSS: Page %d is not in a frame...Page fault!!\n", p);
         len += snprintf(buffer + len, sizeof(buffer) - len,
-            "OSS: There exists a free frame... Blocking process %d for 14ms until %d:%d to load page\n",
-            id, blockS, blockN);
-
+            "OSS: Frame %d is empty... Blocking process %d for 14ms until %d:%d to load page\n",
+            frameIndex, id, blockS, blockN);
 
         printToFile(buffer);
         blockProcess(id, blockS, blockN);
 
-
-        if (rw == 1)
+        if (rw == 1) {
             frameTable[frameIndex].dirtyBit = true;
+            dirtyBitFlip++;
+        }
 
     } else {
         //There doesn't exist a free frame in main memory
@@ -875,12 +905,13 @@ void pageMiss(int id, int s, int n, int p, int rw) {
         frameTable[frameIndex].LRUs = s;
         frameTable[frameIndex].LRUn = n;
 
-
         printToFile(buffer);
         blockProcess(id, blockS, blockN);
     }
 
-    printMemoryLayout();
+    if (verbose)
+        printMemoryLayout();
+    pageMisses++;
 }
 
 
@@ -895,13 +926,17 @@ void pageHit(int id, int s, int n, int f, int a, int rw) {
     frameTable[f].LRUs = s;
     frameTable[f].LRUn = n;
 
-    if (rw == 1)
+    if (rw == 1) {
         frameTable[f].dirtyBit = true;
+        dirtyBitFlip++;
+    }
 
     //Put user process back into ready queue
     readyQ.push_back(id);
 
-    printMemoryLayout();
+    if (verbose)
+        printMemoryLayout();
+    pageHits++;
 }
 
 

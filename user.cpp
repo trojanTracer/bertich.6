@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <sys/msg.h>
 #include <random>
-#include "resources.h"
 using namespace std;
 
 
@@ -21,7 +20,6 @@ using namespace std;
  */
 int* attachSharedMemory();
 void determineEndingTime(int&, int&);
-int getNewRandomResource(int);
 
 
 /*
@@ -32,6 +30,7 @@ int getNewRandomResource(int);
 typedef struct msgbuffer {
     long mtype;
     int intData;
+    int readWrite;
 } msgbuffer;
 
 
@@ -40,9 +39,9 @@ typedef struct msgbuffer {
  */
 static char buffer[512];
 int len;
-int resources[5];
 
-const int REQUEST = 70;
+//Percentage of Read to Write operations. 0 -> 100
+const int R2W_PERCENTAGE = 70;
 
 
 int main(int argc, char* argv[]) {
@@ -121,13 +120,12 @@ int main(int argc, char* argv[]) {
      *  Worker loop to send and receive messages until its termination time is reached
      */
     int randomOption = 0;
-    int randomResource = 0;
 
-    //Initialize random engine generators for requesting / releasing resource
+    //Initialize random engine generators for address generation and read / write operations
     std::random_device rd;
     std::mt19937 gen(rd());
-    std::uniform_int_distribution<> option(1, 100);
-    std::uniform_int_distribution<> resource(1, 5);
+    std::uniform_int_distribution<> address(0, 32000);
+    std::uniform_int_distribution<> read_write(0, 100);
 
     while (true) {
         //Receive message from OSS
@@ -137,44 +135,24 @@ int main(int argc, char* argv[]) {
         }
 
 
-        //Determine if OSS told user to terminate
-        if (rcvbuf.intData == -1)
-            break;
-
-
         //Check the clock and determine if its time to terminate
         if (*sec > terminationSecs || *sec == terminationSecs && *nano >= terminationNano)
             break;
 
 
-        //Determine request or release resource and pick a random resource
-        randomOption = option(gen);
-        randomResource = resource(gen);
-        
-        if (randomOption <= REQUEST) {
-            //Check if user already holds the maximum of selected resource
-            if (resources[randomResource - 1] == MAXRESOURCES) {
-                int newResource = getNewRandomResource(randomResource);
-                if (newResource == -1)
-                    randomResource *= -1;   //Change to release the resource
-                else
-                    randomResource = newResource;;
-            }
-        } else {
-            //Check if user holds any of the selected resource
-            if (resources[randomResource - 1] > 0) {
-                randomResource *= -1;
-            }
-        }
+        //Determine memory address to write to / read from
+        sndbuf.intData = address(gen);
 
-        //Update user held resources
-        if (randomResource > 0)
-            resources[abs(randomResource) - 1]++;
-        else
-            resources[abs(randomResource) - 1]--;
 
-        //Send message to back to OSS to either request or release a resource
-        sndbuf.intData = randomResource;
+        //Determine whether this memory operation is a write or a read
+        randomOption = read_write(gen);
+        if (randomOption >= 0 && randomOption <= R2W_PERCENTAGE)    //Normal read is 0 -> 70
+            sndbuf.readWrite = 0;
+        else   //Normal write is 71 - 100
+            sndbuf.readWrite = 1;
+
+
+        //Send message to back to OSS
         if (msgsnd(msqid, &sndbuf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
             printf("User %d failed to send message to OSS!\n", getpid());
             exit(1);
@@ -189,12 +167,12 @@ int main(int argc, char* argv[]) {
                        getpid(), getppid(), *sec, *nano / 1000000, *nano / 1000 % 1000, *nano % 1000,
                        terminationSecs, terminationNano / 1000000, terminationNano / 1000 % 1000,
                        terminationNano % 1000);
-        if (randomResource < 0)
+        if (sndbuf.readWrite == 0)
             len += snprintf(buffer + len, sizeof(buffer) - len,
-                "--Releasing Resource %d\n\n", -randomResource);
+                            "--Reading from page %d\n\n", sndbuf.intData / 1000);
         else
             len += snprintf(buffer + len, sizeof(buffer) - len,
-                "--Requesting Resource %d\n\n", randomResource);
+                            "--Writing to page %d\n\n", sndbuf.intData / 1000);
         write(STDOUT_FILENO, buffer, len);
     }
 
@@ -213,7 +191,7 @@ int main(int argc, char* argv[]) {
     /*
      *  Send final termination message to OSS
      */
-    sndbuf.intData = 0;
+    sndbuf.intData = -1;
     if (msgsnd(msqid, &sndbuf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
         printf("User %d failed to send message to OSS!\n", getpid());
         exit(1);
@@ -265,7 +243,7 @@ void determineEndingTime(int& s, int& ns) {
     std::mt19937 gen(rd());
 
     //Get new random seconds
-    if (s > 0 ) {
+    if (s > 0) {
         std::uniform_real_distribution<> dis(1, s);
         s = dis(gen);
     }
@@ -281,22 +259,4 @@ void determineEndingTime(int& s, int& ns) {
     }
 
     printf("User %d is now ending after %d second(s) and %d nanoseconds\n\n", getpid(), s, ns);
-}
-
-
-/*
- * Get a new random resource if the max of the original is already held... Or return -1
- */
-int getNewRandomResource(int r) {
-    for (int i = 0; i < 5; i++) {
-        if (resources[r - 1] == MAXRESOURCES) {
-            if (r == 5)
-                r = 1;
-            else
-                r++;
-        } else
-            return r;
-    }
-
-    return -1;
 }

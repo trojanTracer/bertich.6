@@ -680,18 +680,13 @@ void blockProcess(int id, int s, int n) {
  */
 void unblockProcess(int s, int n) {
     //A process will only become unblocked when the clock has surpassed its event time
-    for (auto i: processTable) {
+    for (auto& i: processTable) {
         if (i.occupied && i.blocked) {
             if (s > i.eventWaitSec || s == i.eventWaitSec && n >= i.eventWaitNano) {
-                fprintf(outputFile,"Unblocking entry number %d\n", i.pid);
 
                 i.blocked = false;
                 i.eventWaitSec = 0;
-                i.eventWaitNano = 7;
-
-                fprintf(outputFile,"Blocked %d\n", i.blocked);
-                fprintf(outputFile,"EventWaitSec %d\n", i.eventWaitSec);
-                fprintf(outputFile,"EventWaitNano %d\n", i.eventWaitNano);
+                i.eventWaitNano = 0;
 
                 //Remove process from blocked "queue"
                 blocked[findProcessIndex(i.pid)] = 0;
@@ -702,8 +697,6 @@ void unblockProcess(int s, int n) {
             }
         }
     }
-    printTable(s, n);
-    printQueues();
 }
 
 
@@ -875,6 +868,13 @@ void pageMiss(int id, int s, int n, int p, int rw) {
             "OSS: Clearing frame %d and swapping in user %d page %d\n",frameIndex, id, p);
         }
 
+        //Move new page into frame table
+        frameTable[frameIndex].dirtyBit = false;
+        frameTable[frameIndex].pid = id;
+        frameTable[frameIndex].page = p;
+        frameTable[frameIndex].LRUs = s;
+        frameTable[frameIndex].LRUn = n;
+
 
         printToFile(buffer);
         blockProcess(id, blockS, blockN);
@@ -900,6 +900,8 @@ void pageHit(int id, int s, int n, int f, int a, int rw) {
 
     //Put user process back into ready queue
     readyQ.push_back(id);
+
+    printMemoryLayout();
 }
 
 
@@ -910,7 +912,7 @@ int frameReplacement() {
     int frameIndex = 0;
 
     //Run through frame table and find least recently used frame
-    for (int i = 63; i >= 0; i--) {
+    for (int i = 0; i < 64; i++) {
         if (frameTable[frameIndex].LRUs > frameTable[i].LRUs ||
             frameTable[frameIndex].LRUs == frameTable[i].LRUs && frameTable[frameIndex].LRUn >= frameTable[i].LRUn)
             frameIndex = i;

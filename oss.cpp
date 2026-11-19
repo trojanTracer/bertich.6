@@ -37,6 +37,8 @@ int findProcessIndex(int);
 void pageMiss(int, int, int, int);
 void pageHit(int, int, int);
 void pageReplacement();
+void printMemoryLayout();
+void printPageTables();
 
 
 /*
@@ -733,7 +735,25 @@ int findProcessIndex(int id) {
  * Function to print memory layout of system
  */
 void printMemoryLayout(int s, int n) {
+    int len;                //Used along with the buffer
+    char multiBuffer[4600]; //The buffer used to write into
+    int j = 0;
 
+    len = snprintf(multiBuffer, sizeof(multiBuffer),
+        "\n----------Current memory layout at time %d:%d----------\n", s, n);
+
+    len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,
+        "%-9s    %-8s    %-8s    %-7s    %-4s    %-4s    %-9s",
+        "", "Occupied", "DirtBit", "Process", "Page", "LRUs", "LRUn");
+
+    for (auto i : frameTable) {
+        len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,
+            "%-5s %-2d    %-8d    %-8d    %-7d    %-4d    %-4d    %-9d",
+            "Frame", j++, i.occupied, i.dirtyBit, i.pid, i.page, i.LRUs, i.LRUn);
+    }
+
+    printToFile(multiBuffer);
+    printPageTables();
 }
 
 
@@ -741,7 +761,21 @@ void printMemoryLayout(int s, int n) {
  * Function to print page table of each process
  */
 void printPageTables() {
+    int len = 0;            //Used along with the buffer
+    char multiBuffer[4600]; //The buffer used to write into
 
+    for (auto i : processTable) {
+        if (i.occupied) {
+            len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,"PID %d page table: [", i.pid);
+
+            for (int k : i.pageTable)
+                len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len, "%d, ", k);
+
+            len += snprintf(multiBuffer + len, sizeof(multiBuffer) - len,"]");
+        }
+    }
+
+    printToFile(multiBuffer);
 }
 
 

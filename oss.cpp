@@ -14,6 +14,7 @@
 #include <sched.h>
 #include <sys/msg.h>
 #include <deque>
+#include <cmath>
 using namespace std;
 
 

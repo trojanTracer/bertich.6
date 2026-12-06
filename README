@@ -28,7 +28,13 @@ Prompts and Summary:
 
     Chat recommended I give it my unblocking function which I did. And that is when it came back, very quickly I might
     add, with that missing ampersand. In project 5 I tried passing a data structure by value since I wanted to only
-    work with a copy of the data to do my deadlock detection, but instead c++ decided to pass the argument by reference
-    either way. This leads me to believe that in other cases it will also by passed by reference automatically. ERRRRR
-    nope. c++ strikes again. My logic was completely fine. I was updating the PCB, printing the results, and watching
-    the queue change. So everything looked correct except that one little &.
+    work with a copy of the data to do my deadlock detection function, but instead c++ decided to pass the argument by reference. 
+    This leads me to believe that in other cases it will also by passed by reference automatically. ERRRRR nope. c++ strikes 
+    again. My logic was completely fine. I was updating the PCB, printing the results, and watching the queue change. So 
+    everything looked correct except that one little &.
+
+
+Project Purpose:
+The purpose of this project is to simulate virtual memory management within an operating system through the implementation of paging and the Least Recently Used (LRU) page replacement algorithm. Building upon the process management and interprocess communication mechanisms established in previous projects, the operating system simulator maintains individual process page tables and a centralized frame table to manage memory allocation and simulated memory access requests.
+
+Additionally, the project demonstrates logical address translation, page fault handling, dirty bit tracking, simulated disk I/O operations, and memory reclamation. Processes requesting pages that are not currently resident in memory are temporarily blocked until their requests can be fulfilled. Detailed system logging and performance statistics are incorporated to evaluate memory access efficiency, page fault frequency, and page replacement behavior.
